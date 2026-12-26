@@ -2,113 +2,44 @@
 
 所有重要变更都将记录在此文件中。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
-## 版本规范
+## [2.1.0] - 2026-12-26
 
-遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)：
+### 安全
 
-- **MAJOR**：不兼容的 API 变更
-- **MINOR**：向后兼容的功能新增
-- **PATCH**：向后兼容的问题修正
+- 收紧 Tauri CSP：生产环境移除 `script-src` 的 `unsafe-inline`/`unsafe-eval`，新增独立 `devCsp`
+- 移除未使用的 `tauri-plugin-shell`、`tauri-plugin-dialog`、`hyper` 等依赖，减少攻击面
+- 下载链接强制校验 `http`/`https` 协议与合法 URL
+- `open_folder` 打开前校验路径存在且为目录
+- 文件名清理新增 Windows 保留设备名（`CON`/`NUL`/`COM1` 等）处理与多字节安全截断
+- 日志不再记录可能包含令牌的完整 URL；移除对敏感配置路径的硬编码
 
-## 格式说明
+### 修复
 
-**新增** : 🎉 `feat:`
-**修复** : 🐛 `fix:`
-**变更** : 🔧 `refactor:` / `chore:`
-**文档** : 📝 `docs:`
-**样式** : ✨ `style:`
-**测试** : ✅ `test:`
-**性能** : ⚡ `perf:`
-**安全** : 🔒 `security:`
+- 修复 HTTP 下载对已存在文件使用只读 `File::open` 导致写入失败的问题
+- 修复断点续传不更新已下载偏移、服务器忽略 Range 返回 200 时重复拼接内容的问题
+- 修复 HLS 分片全部已存在时进度计数死循环、分片失败被静默吞掉导致输出损坏的问题
+- 修复 HLS 相对地址解析（使用标准 URL 解析，支持 `..`、查询串、端口）、UTF-8 BOM、主播放列表码率选择
+- 修复暂停/恢复按钮无效的问题（下载循环现在会响应暂停/取消）
+- 修复 `start_downloads` 阻塞命令直到任务结束的问题，改为后台调度并立即返回
+- 修复剪贴板监听停止后无法重新启动的问题
+- 修复日志轮转时直接清空日志且测试串扰的问题，改为按 2MB 轮转到 `.old`
+- 修复前端重复日志 key 报错、重复计数、`initialize_tool` 不存在命令、列宽/线程设置未持久化等问题
+- 修复 ClassIn JSON 中 `Url`/`FileName` 字段未正确解析、链接重复的问题
 
----
+### 变更
 
-## [未发布]
+- 重构 Rust 后端模块：引入 `DownloadReporter` 事件抽象，支持无 Tauri 运行时测试下载核心
+- 重构 Svelte 前端：拆分 `lib/` 与 `components/`，统一状态枚举与类型定义，全局样式独立为 `app.css`
+- 新增设置读取规范化（并发数/线程数钳制、主题白名单），设置与续传元数据采用原子写入
+- 日志接入 `log::Log` 实现，前端可实时查看运行日志
+- 仓库清理：删除过期的 WPF/Iced 迁移与审计文档，重写 README、CONTRIBUTING、SECURITY
+- CI 修复：升级 Rust 1.92、构建前端后再编译 Tauri、补齐 Linux 系统依赖、收敛工作流权限
+- 单元测试扩充至 95+，覆盖解析去重、HLS 主列表/加密流/BOM、HTTP 续传/Range 回退、日志轮转等
 
-### 🎉 新增
+## [2.0.0]
 
-- 添加播放列表管理功能（待实现）
+- 迁移至 Tauri 2 + Svelte 5 架构
 
-### 🔧 变更
+## [1.0.0]
 
-- 重构 logger 模块：添加可注入路径支持测试，移除全局状态竞态
-- 重构 m3u8 模块：修复 EXTINF 解析逻辑 bug（原来在不可达分支中）
-- 重构 settings 模块：暴露内部函数用于单元测试
-- 重构 models 模块：手动实现 SortConfig 的 Default（ascending=true 匹配前端）
-
-### ✅ 测试
-
-- 新增 78 个单元测试，总测试数从 10 增至 88
-- 覆盖所有模块：models, m3u8, parser, settings, logger, clipboard, downloader
-- 修复并发测试竞争条件（logger 使用 Mutex 序列化）
-- 改进测试隔离性（每个测试使用独立临时文件）
-
-### 🐛 修复
-
-- 修复 M3U8 EXTINF 解析逻辑：现在正确跳过注释行并设置当前 duration
-- 修复文件名清理：移除尾部下划线
-- 修复断点续传路径：使用 with_added_extension 避免扩展名冲突
-- 修复 SortConfig 默认值：ascending 默认为 true（匹配前端）
-
-### 📝 文档
-
-- 添加 FEATURE_GAP_ANALYSIS.md：详细对比 WPF 参考项目与 Rust/Tauri 实现的差异
-- 记录已知功能缺口：播放列表管理、云同步、定时下载
-
----
-
-## [v1.0.0] - 2024-XX-XX
-
-### 发布说明
-
-ClassIn Downloader 初始版本正式发布！
-
-### 🎉 新增
-
-- 支持下载 ClassIn 课程视频
-- 支持断点续传
-- 支持多线程并发下载
-- 支持进度显示和速率控制
-- 图形化界面（使用 Iced GUI）
-- 支持 Windows、macOS、Linux
-
-### 🐛 修复
-
-- 初始版本，暂无已知问题
-
-### 🔧 变更
-
-- 无
-
-### 📝 文档
-
-- 添加 README
-- 添加贡献指南
-- 添加行为准则
-
-### 🔒 安全
-
-- 无重大安全变更
-
----
-
-## [v0.9.0] - 2024-XX-XX
-
-### 发布说明
-
-测试版本，用于内部验证
-
-### 🎉 新增
-
-- 基础下载功能
-- 简单的命令行界面
-
-### 🐛 修复
-
-- 初始版本，暂无已知问题
-
----
-
-## 版本历史
-
-完整的版本历史请参阅 [GitHub Releases](../../releases)。
+- 初始版本：剪贴板解析、多线程下载、断点续传、图形界面
