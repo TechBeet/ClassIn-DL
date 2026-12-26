@@ -1,57 +1,23 @@
-﻿# Dependencies
+# 依赖
 node_modules/
+
+# 构建产物
 src-tauri/target/
 src-tauri/gen/
-
-# Frontend build output
 src/frontend/dist/
 
-# IDE and editors
+# 编辑器
 .vscode/
 .idea/
 
-# Logs and temporary files
+# 日志与临时文件
 *.log
 logs/
 *.tmp
 *.temp
+*.timestamp-*.mjs
 
-# Test/Debug output files
-*_out.txt
-*_out2.txt
-*_out3.txt
-*_out4.txt
-*_out5.txt
-*_out6.txt
-*_out7.txt
-cargo_test_out.txt
-check_out.txt
-push_out.txt
-test_out.txt
-t_err.txt
-t_fix.txt
-check.log
-run.log
-build.log
-sc.log
-b.log
-c_check.log
-c_err.log
-VideoDownloader.log
-build.pid
-*.pid
-
-# Screenshots and debug images
-shot_*.png
-ui_*.png
-
-# OS generated files
+# 系统文件
 Thumbs.db
 .DS_Store
 Desktop.ini
-
-# Root package-lock.json (frontend lockfile is kept separately)
-/package-lock.json
-
-# Tauri generated schemas
-src-tauri/gen/schemas/
