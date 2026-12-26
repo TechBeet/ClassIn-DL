@@ -1,18 +1,18 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ClassIn视频下载工具",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "identifier": "com.classin.video.downloader",
   "build": {
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build",
-    "devUrl": "http://localhost:8899",
+    "devUrl": "http://127.0.0.1:8899",
     "frontendDist": "../src/frontend/dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Classin视频下载工具",
+        "title": "ClassIn 视频下载工具",
         "width": 1280,
         "height": 720,
         "minWidth": 800,
@@ -21,18 +21,18 @@
         "maximizable": true,
         "decorations": true,
         "center": true,
-        "theme": null,
         "visible": true,
         "shadow": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; font-src 'self' data:"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; font-src 'self' data:",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:8899 http://127.0.0.1:8899"
     }
   },
   "bundle": {
     "active": true,
-    "icon": ["icons/icon.ico", "icons/icon.png", "icons/icon.svg"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
     "targets": "all"
   }
 }
