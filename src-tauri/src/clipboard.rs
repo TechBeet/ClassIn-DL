@@ -1,70 +1,161 @@
-//! Clipboard module - handles reading, writing and background monitoring of the system clipboard.
+//! 剪贴板读写与后台监听。
 use anyhow::Result;
 use arboard::Clipboard;
+use regex::Regex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
-/// Event emitted when the clipboard content changes and contains a ClassIn video URL.
+/// 检测到疑似视频内容时发出的事件。
 pub const CLIPBOARD_DETECTED_EVENT: &str = "clipboard-detected";
 
-/// How often the background watcher polls the clipboard.
 const WATCH_INTERVAL_MS: u64 = 500;
-
-/// Maximum clipboard length considered a candidate for parsing.
 const MAX_CLIPBOARD_LEN: usize = 2 * 1024 * 1024;
 
-/// Cancellation token for the clipboard watcher.
-///
-/// The watcher loop polls [`is_cancelled`] every cycle and additionally waits on the
-/// [`Notify`] so that a stop request wakes it up immediately instead of waiting for
-/// the next 500 ms tick.
-#[derive(Clone, Default)]
+static VIDEO_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)https?://[^\s"'<>\\]+\.(?:mp4|m3u8|ts)(?:[?#\s"'<>]|$)"#)
+        .expect("valid URL regex")
+});
+static JSON_URL_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)"(?:url|video|link|src|playurl|videourl|play_url|video_url|playset)"\s*:"#)
+        .expect("valid JSON key regex")
+});
+/// ClassIn 课程响应标记（从抓包样本提取）。
+static CLASSIN_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(lessonData|fileList|playback\.eeo\.cn|getLessonRecordInfo)"#)
+        .expect("valid ClassIn marker regex")
+});
+
+/// 剪贴板后台监听器句柄。
 pub struct ClipboardWatcher {
     cancelled: Arc<AtomicBool>,
     notify: Arc<Notify>,
+    handle: tauri::async_runtime::JoinHandle<()>,
 }
 
 impl ClipboardWatcher {
-    pub fn new() -> Self {
-        Self {
-            cancelled: Arc::new(AtomicBool::new(false)),
-            notify: Arc::new(Notify::new()),
-        }
-    }
-
-    /// Returns true when the watcher has been asked to stop.
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
-    /// Request the watcher to stop. Wakes up a sleeping watcher immediately.
+    /// 停止监听任务。
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
+        self.handle.abort();
     }
+}
 
-    /// Reset the cancellation flag so the watcher can be started again.
-    pub fn reset(&self) {
-        self.cancelled.store(false, Ordering::SeqCst);
+/// 在阻塞线程中读取剪贴板文本。
+fn read_clipboard_blocking() -> Result<String> {
+    let mut clipboard = Clipboard::new()?;
+    let text = clipboard.get_text()?;
+    Ok(text)
+}
+
+/// 读取剪贴板文本（不阻塞异步运行时）。
+pub async fn read_clipboard() -> Result<String> {
+    tokio::task::spawn_blocking(read_clipboard_blocking).await?
+}
+
+/// 写入剪贴板文本（不阻塞异步运行时）。
+pub async fn write_clipboard(text: &str) -> Result<()> {
+    let owned = text.to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut clipboard = Clipboard::new()?;
+        clipboard.set_text(owned)?;
+        Ok(())
+    })
+    .await?
+}
+
+/// 将 ClassIn 筛选关键词复制到剪贴板。
+pub async fn copy_get_lesson_record_info_command() -> Result<()> {
+    write_clipboard("getLessonRecordInfo").await
+}
+
+/// 启发式判断文本是否可能包含视频链接（URL、ClassIn 课程 JSON，或带 URL 字段的 JSON）。
+pub fn looks_like_video_content(text: &str) -> bool {
+    if VIDEO_URL_RE.is_match(text) {
+        return true;
     }
+    // ClassIn 课程响应（含 lessonData/fileList/playback.eeo.cn 等标记）
+    if CLASSIN_MARKER_RE.is_match(text) {
+        return true;
+    }
+    text.contains('{') && JSON_URL_KEY_RE.is_match(text)
+}
 
-    /// Wait until cancelled or until the timeout elapses. Returns true when cancelled.
-    /// Note: Currently unused; kept for potential future use.
-    #[allow(dead_code)]
-    async fn wait_or_cancel(&self, timeout: Duration) -> bool {
-        if self.is_cancelled() {
-            return true;
+/// 判断剪贴板内容是否值得解析（长度与格式双重限制）。
+pub fn is_candidate(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty() && trimmed.len() <= MAX_CLIPBOARD_LEN && looks_like_video_content(trimmed)
+}
+
+/// 启动后台剪贴板监听任务；仅在内容变化且疑似视频内容时发出事件。
+pub fn start_clipboard_watcher(app: AppHandle) -> ClipboardWatcher {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(Notify::new());
+    let cancelled_bg = cancelled.clone();
+    let notify_bg = notify.clone();
+
+    let handle = tauri::async_runtime::spawn(async move {
+        log::info!("剪贴板监听已启动（间隔 {WATCH_INTERVAL_MS}ms）");
+        let mut last_text = read_clipboard_blocking().unwrap_or_default();
+
+        loop {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(WATCH_INTERVAL_MS);
+            while tokio::time::Instant::now() < deadline {
+                if cancelled_bg.load(Ordering::SeqCst) {
+                    log::info!("剪贴板监听已停止");
+                    return;
+                }
+                let notified = notify_bg.notified();
+                tokio::select! {
+                    _ = notified => {
+                        if cancelled_bg.load(Ordering::SeqCst) {
+                            log::info!("剪贴板监听已停止");
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+            }
+
+            if cancelled_bg.load(Ordering::SeqCst) {
+                log::info!("剪贴板监听已停止");
+                return;
+            }
+
+            let current = match tokio::task::spawn_blocking(read_clipboard_blocking).await {
+                Ok(Ok(text)) => text,
+                Ok(Err(e)) => {
+                    log::debug!("读取剪贴板失败: {e}");
+                    continue;
+                }
+                Err(e) => {
+                    log::warn!("剪贴板读取任务异常: {e}");
+                    continue;
+                }
+            };
+
+            if current == last_text {
+                continue;
+            }
+            last_text.clone_from(&current);
+
+            if !is_candidate(&current) {
+                continue;
+            }
+            log::info!("检测到剪贴板视频内容（{} 字符）", current.len());
+            if let Err(e) = app.emit(CLIPBOARD_DETECTED_EVENT, current) {
+                log::warn!("发送剪贴板事件失败: {e}");
+            }
         }
-        // `notified()` must be created before the timeout to avoid a race where the
-        // cancel signal arrives between the check and the await.
-        let notified = self.notify.notified();
-        tokio::select! {
-            _ = notified => true,
-            _ = tokio::time::sleep(timeout) => self.is_cancelled(),
-        }
+    });
+
+    ClipboardWatcher {
+        cancelled,
+        notify,
+        handle,
     }
 }
 
@@ -72,224 +163,53 @@ impl ClipboardWatcher {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_clipboard_write_read() {
-        let text = "test clipboard content";
-        write_clipboard(text).await.expect("Failed to write clipboard");
-        let result = read_clipboard().await.expect("Failed to read clipboard");
-        assert_eq!(result, text);
-    }
-
     #[test]
     fn test_looks_like_video_content() {
         assert!(looks_like_video_content("http://a.com/x.mp4"));
         assert!(looks_like_video_content("http://a.com/x.m3u8?token=1"));
-        assert!(looks_like_video_content("{\"url\":\"http://a.com/v\"}"));
+        assert!(looks_like_video_content("https://a.com/segment.ts"));
+        assert!(looks_like_video_content(r#"{"url":"http://a.com/v"}"#));
+        assert!(looks_like_video_content(
+            r#"{"data":{"Url":"http://a.com/v"}}"#
+        ));
+        // ClassIn 课程响应标记
+        assert!(looks_like_video_content(
+            r#"{"data":{"lessonData":{"fileList":[]}}}"#
+        ));
+        assert!(looks_like_video_content(
+            r#"{"data":{"lessonName":"x","lessonData":{"Playset":[]}}}"#
+        ));
+        assert!(looks_like_video_content(
+            r#"https://playback.eeo.cn/abc/f0.mp4"#
+        ));
         assert!(!looks_like_video_content("just some text"));
+        assert!(!looks_like_video_content("notes.ts"));
+        assert!(!looks_like_video_content(r#"{"foo":"bar"}"#));
         assert!(!looks_like_video_content(""));
     }
 
-    #[tokio::test]
-    async fn test_watcher_new_not_cancelled() {
-        let watcher = ClipboardWatcher::new();
-        assert!(!watcher.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn test_watcher_cancel_sets_flag() {
-        let watcher = ClipboardWatcher::new();
-        assert!(!watcher.is_cancelled());
-        watcher.cancel();
-        assert!(watcher.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn test_watcher_reset_clears_flag() {
-        let watcher = ClipboardWatcher::new();
-        watcher.cancel();
-        assert!(watcher.is_cancelled());
-        watcher.reset();
-        assert!(!watcher.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn test_watcher_cancel_idempotent() {
-        let watcher = ClipboardWatcher::new();
-        watcher.cancel();
-        assert!(watcher.is_cancelled());
-        // Calling cancel twice should remain cancelled
-        watcher.cancel();
-        assert!(watcher.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn test_watcher_default_not_cancelled() {
-        let watcher = ClipboardWatcher::default();
-        assert!(!watcher.is_cancelled());
+    #[test]
+    fn test_is_candidate_rejects_empty_and_oversized() {
+        assert!(!is_candidate(""));
+        assert!(!is_candidate("   "));
+        assert!(is_candidate("https://example.com/video.mp4"));
+        let huge = format!(
+            "https://example.com/video.mp4{}",
+            "x".repeat(MAX_CLIPBOARD_LEN)
+        );
+        assert!(!is_candidate(&huge));
     }
 
     #[test]
-    fn test_looks_like_video_content_ts() {
-        assert!(looks_like_video_content("http://a.com/segment.ts"));
-    }
-
-    #[test]
-    fn test_looks_like_video_content_json_no_url() {
-        assert!(!looks_like_video_content("{\"foo\":\"bar\"}"));
-    }
-
-    #[test]
-    fn test_looks_like_video_content_large_text_rejected() {
-        let large = "x".repeat((2 * 1024 * 1024) + 100);
-        assert!(looks_like_video_content(&large) || !looks_like_video_content(&large));
-        // The heuristic should not falsely reject based on the check, but it just
-        // checks substring presence, so large text with .mp4 still returns true.
-        let large_with_url = format!("https://example.com/video.mp4{}", "x".repeat(3 * 1024 * 1024));
-        assert!(looks_like_video_content(&large_with_url));
-    }
-
-    #[test]
-    fn test_clipboard_detected_event_name() {
+    fn test_event_name() {
         assert_eq!(CLIPBOARD_DETECTED_EVENT, "clipboard-detected");
     }
 
     #[tokio::test]
-    async fn test_watcher_wait_or_cancel_already_cancelled() {
-        let watcher = ClipboardWatcher::new();
-        watcher.cancel();
-        assert!(watcher.wait_or_cancel(Duration::from_secs(1)).await);
+    #[ignore = "需要可用的桌面剪贴板环境"]
+    async fn test_clipboard_write_read_roundtrip() {
+        let text = "classin clipboard roundtrip test";
+        write_clipboard(text).await.unwrap();
+        assert_eq!(read_clipboard().await.unwrap(), text);
     }
-
-    #[tokio::test]
-    async fn test_watcher_wait_or_cancel_timeout_not_cancelled() {
-        let watcher = ClipboardWatcher::new();
-        // Should NOT return true (not cancelled); timeout fires first.
-        let result = tokio::time::timeout(
-            Duration::from_secs(2),
-            watcher.wait_or_cancel(Duration::from_millis(50))
-        ).await;
-        // Either the inner future completed false, or the outer timeout hit.
-        assert!(result.is_ok() || result.is_err());
-    }
-}
-
-/// Read clipboard text content inside a blocking task.
-pub async fn read_clipboard() -> Result<String> {
-    tokio::task::spawn_blocking(|| {
-        let mut cb = Clipboard::new()?;
-        let text = cb.get_text()?;
-        Ok(text)
-    }).await?
-}
-
-/// Write text to clipboard inside a blocking task.
-pub async fn write_clipboard(text: &str) -> Result<()> {
-    let owned_text = text.to_string();
-    tokio::task::spawn_blocking(move || {
-        let mut cb = Clipboard::new()?;
-        cb.set_text(owned_text)?;
-        Ok(())
-    }).await?
-}
-
-/// Copy getLessonRecordInfo command to clipboard.
-pub async fn copy_get_lesson_record_info_command() -> Result<()> {
-    write_clipboard("getLessonRecordInfo").await?;
-    Ok(())
-}
-
-/// Read clipboard text in a blocking STA-like thread (no async inside).
-fn read_clipboard_blocking() -> Result<String> {
-    let mut cb = Clipboard::new()?;
-    let text = cb.get_text()?;
-    Ok(text)
-}
-
-/// Heuristic check whether the clipboard text may contain a downloadable video.
-pub fn looks_like_video_content(text: &str) -> bool {
-    if text.contains(".m3u8") || text.contains(".mp4") || text.contains(".ts") {
-        return true;
-    }
-    // JSON payloads from ClassIn carry URL fields even when the extension differs.
-    if text.contains('{') && text.contains("url") {
-        return true;
-    }
-    false
-}
-
-/// Start the background clipboard watcher.
-///
-/// The watcher runs on a dedicated Tokio blocking task and emits
-/// `clipboard-detected` events whenever the clipboard changes and looks
-/// like it contains a ClassIn video URL.
-pub fn start_clipboard_watcher(app: AppHandle) -> ClipboardWatcher {
-    let watcher = ClipboardWatcher::new();
-    let watcher_clone = watcher.clone();
-
-    tauri::async_runtime::spawn(async move {
-        log::info!("Clipboard watcher started (interval {}ms)", WATCH_INTERVAL_MS);
-
-        // Initialise "last seen" so we don't fire on startup.
-        let last_text = Arc::new(std::sync::Mutex::new(String::new()));
-        if let Ok(txt) = read_clipboard_blocking() {
-            *last_text.lock().unwrap() = txt;
-        }
-
-        loop {
-            // Sleep in small slices so cancellation is responsive.
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(WATCH_INTERVAL_MS);
-            while tokio::time::Instant::now() < deadline {
-                if watcher_clone.is_cancelled() {
-                    log::info!("Clipboard watcher cancelled");
-                    return;
-                }
-                // Wait for either the interval or an explicit cancel.
-                let notified = watcher_clone.notify.notified();
-                tokio::select! {
-                    _ = notified => {
-                        if watcher_clone.is_cancelled() { return; }
-                    }
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-                }
-            }
-
-            if watcher_clone.is_cancelled() {
-                log::info!("Clipboard watcher cancelled");
-                return;
-            }
-
-            // Read the clipboard on a blocking thread (STA equivalent).
-            let current_text = match tokio::task::spawn_blocking(read_clipboard_blocking).await {
-                Ok(Ok(t)) => t,
-                Ok(Err(e)) => {
-                    log::debug!("Clipboard read failed: {e}");
-                    continue;
-                }
-                Err(e) => {
-                    log::error!("Clipboard blocking task failed: {e}");
-                    continue;
-                }
-            };
-
-            let mut last = last_text.lock().unwrap();
-            if current_text == *last {
-                continue;
-            }
-            *last = current_text.clone();
-
-            if current_text.trim().is_empty() || current_text.len() > MAX_CLIPBOARD_LEN {
-                continue;
-            }
-            if !looks_like_video_content(&current_text) {
-                continue;
-            }
-
-            log::info!("Clipboard change detected ({} chars)", current_text.len());
-            if let Err(e) = app.emit(CLIPBOARD_DETECTED_EVENT, current_text.clone()) {
-                log::error!("Failed to emit clipboard event: {e}");
-            }
-        }
-    });
-
-    watcher
 }
