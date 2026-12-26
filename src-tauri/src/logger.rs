@@ -1,174 +1,234 @@
-//! Logger module - handles log file persistence
-use std::fs::OpenOptions;
-use std::io::Write;
+//! 日志模块：实现 `log::Log`，同时输出到 stderr 与按大小轮转的日志文件。
+use anyhow::{Context, Result};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{OnceLock, RwLock};
-use anyhow::Result;
+use std::sync::{Mutex, OnceLock};
 
-const DEFAULT_LOG_FILE: &str = "VideoDownloader.log";
-static MAX_LOG_ENTRIES: usize = 500;
-static ENTRY_COUNT: AtomicUsize = AtomicUsize::new(0);
-static LOG_PATH: OnceLock<RwLock<PathBuf>> = OnceLock::new();
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_LOG_LINES: usize = 500;
+const LOG_FILE_NAME: &str = "classin-dl.log";
 
-fn log_path_slot() -> &'static RwLock<PathBuf> {
-    LOG_PATH.get_or_init(|| RwLock::new(PathBuf::from(DEFAULT_LOG_FILE)))
+static ACTIVE_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+struct FileLogger {
+    path: PathBuf,
+    max_bytes: u64,
+    write_lock: Mutex<()>,
 }
 
-/// Resolve the active log file path.
-fn log_path() -> PathBuf {
-    log_path_slot().read().map(|p| p.clone()).unwrap_or_else(|_| {
-        PathBuf::from(DEFAULT_LOG_FILE)
-    })
-}
-
-/// Override the log file path. Intended for tests and advanced configuration.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn set_log_path<P: Into<PathBuf>>(path: P) {
-    if let Ok(mut w) = log_path_slot().write() {
-        *w = path.into();
-    }
-}
-
-/// Write a log entry to the log file
-#[allow(dead_code)]
-pub fn write_log(message: &str) -> Result<()> {
-    write_log_to(&log_path(), message)
-}
-
-/// Write a log entry to an explicit log file path.
-fn write_log_to(path: &Path, message: &str) -> Result<()> {
-    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let log_line = format!("[{}] {}\n", timestamp, message);
-
-    // Rotate the log once it grows past the maximum number of entries.
-    if ENTRY_COUNT.fetch_add(1, Ordering::SeqCst) >= MAX_LOG_ENTRIES {
-        ENTRY_COUNT.store(0, Ordering::SeqCst);
-        let _ = initialize_log_file();
+impl log::Log for FileLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
     }
 
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let line = format!("[{timestamp}] [{}] {}\n", record.level(), record.args());
+        eprintln!("{}", line.trim_end());
+
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(e) = append_line_to(&self.path, &line, self.max_bytes) {
+            eprintln!("写入日志文件失败: {e}");
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn active_path() -> PathBuf {
+    ACTIVE_LOG_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::env::temp_dir().join("classin-dl").join(LOG_FILE_NAME))
+}
+
+/// 初始化全局日志器，日志文件位于应用日志目录。
+pub fn init(app: &tauri::AppHandle) -> Result<()> {
+    use tauri::Manager;
+
+    let dir = app
+        .path()
+        .app_log_dir()
+        .or_else(|_| app.path().app_config_dir())
+        .map_err(|e| anyhow::anyhow!("无法获取日志目录: {e}"))?;
+    fs::create_dir_all(&dir).with_context(|| format!("创建日志目录失败: {}", dir.display()))?;
+    let path = dir.join(LOG_FILE_NAME);
+    let _ = ACTIVE_LOG_PATH.set(path.clone());
+    let _ = clear_log_file_at(&path);
+
+    let logger = FileLogger {
+        path,
+        max_bytes: MAX_LOG_BYTES,
+        write_lock: Mutex::new(()),
+    };
+    if log::set_boxed_logger(Box::new(logger)).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+    Ok(())
+}
+
+/// 追加一行日志；超过 `max_bytes` 时轮转到 `<path>.old`。
+fn append_line_to(path: &Path, line: &str, max_bytes: u64) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Ok(metadata) = fs::metadata(path) {
+        if metadata.len().saturating_add(line.len() as u64) > max_bytes {
+            rotate_log(path);
+        }
+    }
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)?;
-
-    file.write_all(log_line.as_bytes())?;
+        .open(path)
+        .with_context(|| format!("打开日志文件失败: {}", path.display()))?;
+    file.write_all(line.as_bytes())?;
     Ok(())
 }
 
-/// Initialize or clear the log file
-pub fn initialize_log_file() -> Result<()> {
-    initialize_log_file_at(&log_path())
+fn rotate_log(path: &Path) {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".old");
+    let backup = PathBuf::from(backup);
+    let _ = fs::remove_file(&backup);
+    let _ = fs::rename(path, &backup);
 }
 
-/// Initialize or clear the log file at an explicit path.
-fn initialize_log_file_at(path: &Path) -> Result<()> {
-    let _ = OpenOptions::new()
+fn clear_log_file_at(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
-        .open(path)?;
-    ENTRY_COUNT.store(0, Ordering::SeqCst);
+        .open(path)
+        .with_context(|| format!("清空日志文件失败: {}", path.display()))?;
     Ok(())
 }
 
-/// Read all log entries from the log file
-pub fn read_log() -> Result<Vec<String>> {
-    read_log_from(&log_path())
+fn read_log_from(path: &Path) -> Result<Vec<String>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let file =
+        fs::File::open(path).with_context(|| format!("打开日志文件失败: {}", path.display()))?;
+    let reader = BufReader::new(file);
+    let mut lines: Vec<String> = reader.lines().map_while(std::result::Result::ok).collect();
+    if lines.len() > MAX_LOG_LINES {
+        lines = lines.split_off(lines.len() - MAX_LOG_LINES);
+    }
+    Ok(lines)
 }
 
-/// Read all log entries from an explicit log file path.
-fn read_log_from(path: &Path) -> Result<Vec<String>> {
-    use std::fs::File;
-    use std::io::{BufRead, BufReader};
+/// 清空当前日志文件（供前端“初始化日志”使用）。
+pub fn clear_log() -> Result<()> {
+    clear_log_file_at(&active_path())
+}
 
-    let file = File::open(path)?;
-    let reader = BufReader::new(file);
-    let entries: Vec<String> = reader
-        .lines()
-        .map_while(std::result::Result::ok)
-        .collect();
-    Ok(entries)
+/// 读取当前日志文件最近 500 行。
+pub fn read_log() -> Result<Vec<String>> {
+    read_log_from(&active_path())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    // Simple serial test runner for logger tests to avoid races
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Each test takes a unique log file and runs serially.
-    fn use_temp_log() -> PathBuf {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "classin-dl-test-log-{}-{:?}.txt",
+    fn temp_log_path(name: &str) -> PathBuf {
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "classin-dl-logger-test-{}-{}-{}",
             std::process::id(),
-            std::thread::current().id()
+            name,
+            id
         ));
-        let _ = std::fs::remove_file(&path);
-        set_log_path(path.clone());
-        let _ = initialize_log_file_at(&path);
-        path
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join(LOG_FILE_NAME)
     }
 
     #[test]
-    fn test_write_and_read_log() {
-        let path = use_temp_log();
-        let test_message = "Test log message";
-        write_log_to(&path, test_message).expect("Failed to write log");
-        let entries = read_log_from(&path).expect("Failed to read log");
-        assert!(entries.iter().any(|e| e.contains(test_message)));
+    fn test_append_and_read_log() {
+        let path = temp_log_path("basic");
+        append_line_to(&path, "[2026-01-01 00:00:00] [INFO] hello\n", MAX_LOG_BYTES).unwrap();
+        let entries = read_log_from(&path).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].contains("hello"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn test_log_contains_timestamp() {
-        let path = use_temp_log();
-        write_log_to(&path, "timestamp test").expect("write failed");
-        let entries = read_log_from(&path).expect("read failed");
-        let last_entry = entries.last().unwrap();
-        assert!(last_entry.contains("20") && last_entry.contains(":"));
-    }
-
-    #[test]
-    fn test_initialize_log_clears_file() {
-        let path = use_temp_log();
-        let test_msg = "first message";
-        write_log_to(&path, test_msg).expect("write failed");
-        initialize_log_file_at(&path).expect("clear failed");
-        let entries = read_log_from(&path).expect("read failed");
-        assert!(!entries.iter().any(|e| e.contains(test_msg)));
+    fn test_clear_log_file() {
+        let path = temp_log_path("clear");
+        append_line_to(&path, "first message\n", MAX_LOG_BYTES).unwrap();
+        clear_log_file_at(&path).unwrap();
+        assert!(read_log_from(&path).unwrap().is_empty());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn test_multiple_writes_accumulate() {
-        let path = use_temp_log();
-        write_log_to(&path, "msg1").expect("write 1 failed");
-        write_log_to(&path, "msg2").expect("write 2 failed");
-        write_log_to(&path, "msg3").expect("write 3 failed");
-        let entries = read_log_from(&path).expect("read failed");
-        assert_eq!(entries.len(), 3);
-        assert!(entries.iter().any(|e| e.contains("msg1")));
-        assert!(entries.iter().any(|e| e.contains("msg2")));
-        assert!(entries.iter().any(|e| e.contains("msg3")));
+        let path = temp_log_path("accumulate");
+        append_line_to(&path, "msg1\n", MAX_LOG_BYTES).unwrap();
+        append_line_to(&path, "msg2\n", MAX_LOG_BYTES).unwrap();
+        append_line_to(&path, "msg3\n", MAX_LOG_BYTES).unwrap();
+        let entries = read_log_from(&path).unwrap();
+        assert_eq!(entries, vec!["msg1", "msg2", "msg3"]);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn test_read_log_empty_file() {
-        let path = use_temp_log();
-        let entries = read_log_from(&path).expect("read failed");
-        assert!(entries.is_empty());
+    fn test_read_missing_log_returns_empty() {
+        let path = temp_log_path("missing");
+        assert!(read_log_from(&path).unwrap().is_empty());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn test_log_format() {
-        let path = use_temp_log();
-        write_log_to(&path, "test format").expect("write failed");
-        let entries = read_log_from(&path).expect("read failed");
-        let line = &entries[0];
-        assert!(line.starts_with('['));
-        assert!(line.contains(']'));
-        assert!(line.contains("test format"));
+    fn test_read_log_limits_recent_lines() {
+        let path = temp_log_path("limit");
+        for i in 0..(MAX_LOG_LINES + 50) {
+            append_line_to(&path, &format!("line-{i}\n"), MAX_LOG_BYTES).unwrap();
+        }
+        let entries = read_log_from(&path).unwrap();
+        assert_eq!(entries.len(), MAX_LOG_LINES);
+        assert_eq!(entries[0], "line-50");
+        assert_eq!(
+            entries.last().unwrap(),
+            &format!("line-{}", MAX_LOG_LINES + 49)
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn test_log_rotation_creates_backup() {
+        let path = temp_log_path("rotate");
+        append_line_to(&path, "first-line\n", 20).unwrap();
+        append_line_to(&path, "second-line-is-longer\n", 20).unwrap();
+        let backup = append_suffix_for_test(&path, ".old");
+        assert!(backup.exists());
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "first-line\n");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "second-line-is-longer\n"
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn append_suffix_for_test(path: &Path, suffix: &str) -> PathBuf {
+        let mut value = path.as_os_str().to_os_string();
+        value.push(suffix);
+        PathBuf::from(value)
     }
 }
