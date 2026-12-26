@@ -1,0 +1,90 @@
+{
+    "error_info": {
+        "errno": 1,
+        "error": "程序正常执行(程序正常执行)"
+    },
+    "data": {
+        "lessonId": 1091664503,
+        "lessonName": "四大名著《水浒传》01 - 1",
+        "lessonData": {
+            "lessonStatus": 1,
+            "vodList": [],
+            "fileList": [
+                {
+                    "CIDExt": "",
+                    "CreateTime": "2026-07-14 20:50:12",
+                    "CreateTimestamp": 1784033412,
+                    "Duration": 7203,
+                    "EndTime": "2026-07-14 20:50:08",
+                    "EndTimestamp": 1784033408,
+                    "FileId": "5001834811747861358",
+                    "FileName": "",
+                    "Message": "Operation succeeded",
+                    "Playset": [
+                        {
+                            "Definition": "0",
+                            "Url": "https:\\/\\/playback.eeo.cn\\/794b4a11vodbj1252412222\\/0f1cbfa55001834811747861358\\/f0.mp4"
+                        }
+                    ],
+                    "Size": "1520973243",
+                    "SourceType": 0,
+                    "StartTime": "2026-07-14 18:50:06",
+                    "StartTimestamp": 1784026206,
+                    "Status": "2"
+                },
+                {
+                    "CIDExt": "",
+                    "CreateTime": "2026-07-14 21:06:05",
+                    "CreateTimestamp": 1784034365,
+                    "Duration": 650,
+                    "EndTime": "2026-07-14 21:00:58",
+                    "EndTimestamp": 1784034058,
+                    "FileId": "5001834811767179934",
+                    "FileName": "",
+                    "Message": "Operation succeeded",
+                    "Playset": [
+                        {
+                            "Definition": "0",
+                            "Url": "https:\\/\\/playback.eeo.cn\\/794b4a11vodbj1252412222\\/d762e1c95001834811767179934\\/f0.mp4"
+                        }
+                    ],
+                    "Size": "140558069",
+                    "SourceType": 0,
+                    "StartTime": "2026-07-14 20:50:08",
+                    "StartTimestamp": 1784033408,
+                    "Status": "2"
+                }
+            ]
+        },
+        "lessonStarttime": 1784026800,
+        "lessonEndtime": 1784034000,
+        "courseName": "四大名著《水浒传》01-1",
+        "courseIntroduce": "",
+        "teacherId": 6903115,
+        "lessonType": 9,
+        "userType": 1,
+        "courseLogo": "https:\\/\\/static.eeo.cn\\/upload\\/images\\/20230905\\/0177f4d872591d463927_400.jpg",
+        "schoolLogo": "https:\\/\\/static.eeo.cn\\/upload\\/images\\/20230905\\/267b83659f27f4cb3690_260.png",
+        "schoolName": "庄重读书会",
+        "playNum": 0,
+        "likeNum": 0,
+        "onlineNum": 0,
+        "lessonIntroduce": "",
+        "showClassVideo": 1,
+        "avoidRecordReplay": 0,
+        "avoidRecordVideoRecorded": 0,
+        "teacherUid": 16096342,
+        "teacherName": "庄重",
+        "teacherAvatar": "",
+        "teacherBio": "",
+        "chatroomStatus": 0,
+        "lessonCode": 1,
+        "lessonStatus": 1,
+        "playbackDetail": {
+            "limitCount": 0,
+            "playCount": 2,
+            "canPlay": 1,
+            "canShow": 0
+        }
+    }
+}
