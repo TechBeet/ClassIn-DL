@@ -1,0 +1,68 @@
+{
+    "error_info": {
+        "errno": 1,
+        "error": "程序正常执行(程序正常执行)"
+    },
+    "data": {
+        "lessonId": 1113654703,
+        "lessonName": "《活着》下 - 1",
+        "lessonData": {
+            "lessonStatus": 1,
+            "vodList": [],
+            "fileList": [
+                {
+                    "CIDExt": "",
+                    "CreateTime": "2026-08-14 20:05:13",
+                    "CreateTimestamp": 1786709113,
+                    "Duration": 4191,
+                    "EndTime": "2026-08-14 20:00:07",
+                    "EndTimestamp": 1786708807,
+                    "FileId": "5001834815965290956",
+                    "FileName": "",
+                    "Message": "Operation succeeded",
+                    "Playset": [
+                        {
+                            "Definition": "0",
+                            "Url": "https:\\/\\/playback.eeo.cn\\/794b4a11vodbj1252412222\\/3905f94b5001834815965290956\\/f0.mp4"
+                        }
+                    ],
+                    "Size": "904630940",
+                    "SourceType": 0,
+                    "StartTime": "2026-08-14 18:50:18",
+                    "StartTimestamp": 1786704618,
+                    "Status": "2"
+                }
+            ]
+        },
+        "lessonStarttime": 1786705200,
+        "lessonEndtime": 1786708800,
+        "courseName": "《活着》下-1",
+        "courseIntroduce": "",
+        "teacherId": 5212323,
+        "lessonType": 9,
+        "userType": 1,
+        "courseLogo": "https:\\/\\/static.eeo.cn\\/upload\\/images\\/20220921\\/12f6d2b8d3436e201304_400.jpg",
+        "schoolLogo": "https:\\/\\/static.eeo.cn\\/upload\\/images\\/20230905\\/a2a097039c71515a7135_260.png",
+        "schoolName": "庄重读书会",
+        "playNum": 0,
+        "likeNum": 0,
+        "onlineNum": 0,
+        "lessonIntroduce": "",
+        "showClassVideo": 1,
+        "avoidRecordReplay": 0,
+        "avoidRecordVideoRecorded": 0,
+        "teacherUid": 16096342,
+        "teacherName": "庄重",
+        "teacherAvatar": "",
+        "teacherBio": "",
+        "chatroomStatus": 0,
+        "lessonCode": 1,
+        "lessonStatus": 1,
+        "playbackDetail": {
+            "limitCount": 0,
+            "playCount": 0,
+            "canPlay": 1,
+            "canShow": 0
+        }
+    }
+}
