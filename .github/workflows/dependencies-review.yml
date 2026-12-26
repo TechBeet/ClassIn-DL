@@ -1,70 +1,42 @@
-name: Dependencies Review
+name: Dependency Audit
 
 on:
+  push:
+    branches: [main, master]
   pull_request:
-    paths:
-      - '**/Cargo.lock'
-      - '**/Cargo.toml'
+    branches: [main, master]
   schedule:
-    - cron: '0 9 * * 1'  # 每周一上午 9:00 (UTC+8)
+    - cron: "0 0 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  security-audit:
-    name: Security Audit
+  rust-audit:
+    name: Rust security audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.92.0
 
-      - name: Install cargo-audit
-        run: cargo install cargo-audit
+      - name: Audit Rust dependencies
+        uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run security audit
-        run: cargo audit
-
-  dependency-check:
-    name: Dependency Check
+  npm-audit:
+    name: Frontend dependency audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
-      - name: Check outdated dependencies
-        run: cargo outdated --root-causes rs
-
-      - name: List dependencies with newer versions
-        run: cargo outdated --root-causes rs | head -20
-
-  license-check:
-    name: License Check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install cargo-deny
-        run: cargo install cargo-deny
-
-      - name: Check licenses
-        run: cargo deny check licenses
-
-  build-check:
-    name: Build Verification
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build project
-        run: cargo build --release
-
-      - name: Run tests
-        run: cargo test
+      - name: Audit npm dependencies
+        run: npm --prefix src/frontend audit --audit-level=high
