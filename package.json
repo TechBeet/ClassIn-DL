@@ -1,7 +1,8 @@
 {
   "name": "classin-downloader",
-  "version": "2.0.0",
-  "description": "ClassIn 视频解析下载工具 - Rust + Tauri 2.x 重写版",
+  "version": "2.1.0",
+  "description": "ClassIn 视频解析下载工具 - Rust + Tauri 2.x",
+  "private": true,
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -11,20 +12,18 @@
   "scripts": {
     "dev": "npm --prefix src/frontend run dev",
     "build": "npm --prefix src/frontend run build",
-    "check": "npm --prefix src/frontend exec svelte-check -- --tsconfig src/frontend/tsconfig.json",
+    "check": "npm --prefix src/frontend run check",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "lint": "cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings"
+    "lint": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml --check"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"
   },
   "engines": {
-    "node": ">=18"
-  },
-  "dependencies": {
-    "svelte-material-ui": "^9.0.6"
+    "node": ">=20.19.0"
   }
 }
