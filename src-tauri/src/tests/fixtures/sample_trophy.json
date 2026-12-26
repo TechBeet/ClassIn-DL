@@ -1,0 +1,68 @@
+{
+    "error_info": {
+        "errno": 1,
+        "error": "程序正常执行(程序正常执行)"
+    },
+    "data": {
+        "lessonId": 1076046651,
+        "lessonName": "【赢奖学金】2025年度头条表彰大会 - 1",
+        "lessonData": {
+            "lessonStatus": 1,
+            "vodList": [],
+            "fileList": [
+                {
+                    "CIDExt": "",
+                    "CreateTime": "2026-05-10 20:28:18",
+                    "CreateTimestamp": 1778416098,
+                    "Duration": 1999,
+                    "EndTime": "2026-05-10 20:23:10",
+                    "EndTimestamp": 1778415790,
+                    "FileId": "5145403726267519911",
+                    "FileName": "",
+                    "Message": "Operation succeeded",
+                    "Playset": [
+                        {
+                            "Definition": "0",
+                            "Url": "https:\\/\\/playback.eeo.cn\\/794b4a11vodbj1252412222\\/de8fbdc35145403726267519911\\/f0.mp4"
+                        }
+                    ],
+                    "Size": "430084612",
+                    "SourceType": 0,
+                    "StartTime": "2026-05-10 19:49:53",
+                    "StartTimestamp": 1778413793,
+                    "Status": "2"
+                }
+            ]
+        },
+        "lessonStarttime": 1778414400,
+        "lessonEndtime": 1778415789,
+        "courseName": "【赢奖学金】2025年度头条表彰大会-10",
+        "courseIntroduce": "",
+        "teacherId": 14512565,
+        "lessonType": 9,
+        "userType": 1,
+        "courseLogo": "https:\\/\\/static.eeo.cn\\/upload\\/images\\/20231106\\/1F_00_b04753cb591755cfbd7e0c5b8b32b2f7_400.png",
+        "schoolLogo": "https:\\/\\/static.eeo.cn\\/upload\\/images\\/20231027\\/1F_00_15529a6bf75b7a7f65191316d0bd7026_260.png",
+        "schoolName": "庄重读书会",
+        "playNum": 0,
+        "likeNum": 0,
+        "onlineNum": 0,
+        "lessonIntroduce": "",
+        "showClassVideo": 1,
+        "avoidRecordReplay": 0,
+        "avoidRecordVideoRecorded": 0,
+        "teacherUid": 25736966,
+        "teacherName": "庄重",
+        "teacherAvatar": "",
+        "teacherBio": "",
+        "chatroomStatus": 0,
+        "lessonCode": 1,
+        "lessonStatus": 1,
+        "playbackDetail": {
+            "limitCount": 0,
+            "playCount": 0,
+            "canPlay": 1,
+            "canShow": 0
+        }
+    }
+}
