@@ -1,109 +1,112 @@
-//! Settings module - persists user preferences to a JSON file.
+//! 用户设置持久化（原子写入 JSON，读取时做规范化校验）。
 use crate::models::AppSettings;
-use anyhow::Result;
-use std::path::PathBuf;
+use anyhow::{Context, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
-use tauri::{AppHandle, Manager};
 
 static SETTINGS_PATH: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
-static INITIALIZED: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
 
 fn slot() -> &'static RwLock<Option<PathBuf>> {
     SETTINGS_PATH.get_or_init(|| RwLock::new(None))
 }
 
-/// Initialise the settings file location from the app's config directory.
-pub fn init(app: &AppHandle) {
-    let flag = INITIALIZED.get_or_init(|| std::sync::atomic::AtomicBool::new(false));
-    if flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+/// 初始化设置文件位置（应用配置目录）。
+pub fn init(app: &tauri::AppHandle) {
+    use tauri::Manager;
+
+    if slot().read().map(|guard| guard.is_some()).unwrap_or(false) {
         return;
     }
     if let Ok(dir) = app.path().config_dir() {
-        let target = dir.join("classin-downloader").join("settings.json");
-        if let Ok(mut w) = slot().write() {
-            *w = Some(target);
+        if let Ok(mut guard) = slot().write() {
+            *guard = Some(dir.join("classin-downloader").join("settings.json"));
         }
     }
 }
 
 fn path() -> PathBuf {
-    if let Ok(r) = slot().read() {
-        if let Some(p) = r.as_ref() {
-            return p.clone();
+    if let Ok(guard) = slot().read() {
+        if let Some(path) = guard.as_ref() {
+            return path.clone();
         }
     }
-    let fallback = std::env::temp_dir().join("classin-downloader").join("settings.json");
-    if let Ok(mut w) = slot().write() {
-        if w.is_none() {
-            *w = Some(fallback.clone());
+    let fallback = dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("classin-downloader")
+        .join("settings.json");
+    if let Ok(mut guard) = slot().write() {
+        if guard.is_none() {
+            *guard = Some(fallback.clone());
         }
     }
     fallback
 }
 
-/// Load persisted settings, falling back to defaults.
+/// 加载持久化设置；文件缺失或损坏时回退默认值。
 pub fn load_settings() -> AppSettings {
-    let p = path();
-    if let Ok(data) = std::fs::read_to_string(&p) {
-        if let Ok(s) = serde_json::from_str::<AppSettings>(&data) {
-            return s;
-        }
-    }
-    AppSettings::default()
+    load_from(&path())
 }
 
-/// Internal helper for loading from a specific path (for testing).
-#[cfg_attr(not(test), allow(dead_code))]
-fn load_from(p: &std::path::Path) -> AppSettings {
-    if let Ok(data) = std::fs::read_to_string(p) {
-        if let Ok(s) = serde_json::from_str::<AppSettings>(&data) {
-            return s;
-        }
-    }
-    AppSettings::default()
+/// 保存设置（先写临时文件再原子替换）。
+pub fn save_settings(settings: &AppSettings) -> Result<()> {
+    save_to(&path(), settings)
 }
 
-/// Internal helper for saving to a specific path (for testing).
-#[cfg_attr(not(test), allow(dead_code))]
-fn save_to(p: &std::path::Path, settings: &AppSettings) -> Result<()> {
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
+pub fn load_from(path: &Path) -> AppSettings {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|data| serde_json::from_str::<AppSettings>(&data).ok())
+        .unwrap_or_default()
+        .normalized()
+}
+
+pub fn save_to(path: &Path, settings: &AppSettings) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(settings)?;
-    std::fs::write(p, json)?;
+    let normalized = settings.clone().normalized();
+    let json = serde_json::to_string_pretty(&normalized)?;
+    atomic_write(path, json.as_bytes())?;
+    log::info!("设置已保存到 {}", path.display());
     Ok(())
 }
 
-/// Persist the current settings to disk.
-pub fn save_settings(settings: &AppSettings) -> Result<()> {
-    let p = path();
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes).with_context(|| format!("写入临时设置文件失败: {}", tmp.display()))?;
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(path);
+        fs::rename(&tmp, path).with_context(|| format!("替换设置文件失败: {}", path.display()))?;
     }
-    let json = serde_json::to_string_pretty(settings)?;
-    std::fs::write(&p, json)?;
-    log::info!("Settings saved to {}", p.display());
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{ColumnWidths, DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_THREADS};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    #[test]
-    fn test_settings_roundtrip() {
-        let mut s = AppSettings::default();
-        s.theme = "dark".to_string();
-        let json = serde_json::to_string(&s).unwrap();
-        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.theme, "dark");
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_path(name: &str) -> PathBuf {
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "classin-dl-settings-test-{}-{}-{}",
+            std::process::id(),
+            name,
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir.join("settings.json")
     }
 
     #[test]
-    fn test_settings_full_roundtrip() {
-        use crate::models::{ColumnWidths, SortConfig};
-        let s = AppSettings {
-            theme: "light".to_string(),
+    fn test_settings_roundtrip() {
+        let path = temp_path("roundtrip");
+        let settings = AppSettings {
+            theme: "dark".to_string(),
             column_widths: ColumnWidths {
                 idx: Some(80.0),
                 name: Some(300.0),
@@ -112,63 +115,67 @@ mod tests {
                 status: Some(160.0),
                 action: Some(130.0),
             },
-            sort: SortConfig { column: "name".to_string(), ascending: true },
             max_concurrent: 8,
+            max_threads: 64,
             download_dir: "C:\\Downloads".to_string(),
         };
-        let json = serde_json::to_string(&s).unwrap();
-        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.theme, s.theme);
-        assert_eq!(parsed.column_widths.idx, s.column_widths.idx);
-        assert_eq!(parsed.sort.column, s.sort.column);
-    }
-
-    #[test]
-    fn test_settings_default() {
-        let s = AppSettings::default();
-        assert_eq!(s.theme, "");
-        assert_eq!(s.max_concurrent, 0);
-    }
-
-    #[test]
-    fn test_load_settings_missing_file_returns_default() {
-        use crate::models::AppSettings;
-        let path = std::env::temp_dir().join("classin-dl-nonexistent-settings-test.json");
-        let _ = std::fs::remove_file(&path);
-        let settings = load_from(&path);
-        assert_eq!(settings.theme, AppSettings::default().theme);
-    }
-
-    #[test]
-    fn test_load_settings_corrupted_returns_default() {
-        use crate::models::AppSettings;
-        let path = std::env::temp_dir().join("classin-dl-corrupted-settings-test.json");
-        std::fs::write(&path, "not json {{{").unwrap();
-        let settings = load_from(&path);
-        assert_eq!(settings.theme, AppSettings::default().theme);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn test_load_from_valid_file() {
-        let path = std::env::temp_dir().join("classin-dl-valid-settings-test.json");
-        let s = AppSettings { theme: "dark".to_string(), ..Default::default() };
-        std::fs::write(&path, serde_json::to_string(&s).unwrap()).unwrap();
+        save_to(&path, &settings).unwrap();
         let loaded = load_from(&path);
         assert_eq!(loaded.theme, "dark");
-        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.max_concurrent, 8);
+        assert_eq!(loaded.max_threads, 64);
+        assert_eq!(loaded.column_widths.name, Some(300.0));
+        assert_eq!(loaded.download_dir, "C:\\Downloads");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn test_save_settings_creates_parent_dir() {
-        let path = std::env::temp_dir()
-            .join("classin-dl-settings-test-dir")
-            .join("sub")
-            .join("settings.json");
-        let s = AppSettings { theme: "light".to_string(), ..Default::default() };
-        save_to(&path, &s).unwrap();
+    fn test_load_missing_file_returns_default() {
+        let path = temp_path("missing");
         let loaded = load_from(&path);
         assert_eq!(loaded.theme, "light");
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("classin-dl-settings-test-dir"));
+        assert_eq!(loaded.max_concurrent, DEFAULT_MAX_CONCURRENT);
+        assert_eq!(loaded.max_threads, DEFAULT_MAX_THREADS);
+    }
+
+    #[test]
+    fn test_load_corrupted_file_returns_default() {
+        let path = temp_path("corrupted");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "not json {{{").unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.theme, "light");
+        assert_eq!(loaded.max_concurrent, DEFAULT_MAX_CONCURRENT);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn test_load_partial_json_uses_defaults_and_normalizes() {
+        let path = temp_path("partial");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"theme":"dark","max_concurrent":9999,"max_threads":0}"#,
+        )
+        .unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.max_concurrent, 16);
+        assert_eq!(loaded.max_threads, DEFAULT_MAX_THREADS);
+        assert!(loaded.download_dir.is_empty());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn test_save_creates_parent_dir_and_leaves_no_temp_file() {
+        let path = temp_path("nested");
+        let settings = AppSettings {
+            theme: "light".into(),
+            ..Default::default()
+        };
+        save_to(&path, &settings).unwrap();
+        assert!(path.exists());
+        assert!(!path.with_extension("json.tmp").exists());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
