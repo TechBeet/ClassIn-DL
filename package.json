@@ -21,7 +21,7 @@
     "fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml --check"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0"
+    "@tauri-apps/cli": "^2.13.1"
   },
   "engines": {
     "node": ">=20.19.0"
